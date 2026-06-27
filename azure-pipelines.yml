@@ -1,0 +1,84 @@
+trigger:
+  branches:
+    include:
+      - main
+
+variables:
+  tfWorkingDirectory: 'terraform'
+  azureServiceConnection: 'AzureServiceConnection'
+
+stages:
+- stage: Validate
+  displayName: Validate
+  jobs:
+  - job: ValidateTerraform
+    displayName: Validate Terraform
+    pool:
+      vmImage: 'ubuntu-latest'
+    steps:
+    - checkout: self
+    - task: AzureCLI@2
+      displayName: 'Terraform init, fmt, validate'
+      inputs:
+        azureSubscription: '$(azureServiceConnection)'
+        scriptType: 'bash'
+        scriptLocation: 'inlineScript'
+        inlineScript: |
+          cd "$(System.DefaultWorkingDirectory)/$(tfWorkingDirectory)"
+          terraform --version
+          terraform init -input=false
+          terraform fmt -check -recursive
+          terraform validate
+
+- stage: Plan
+  displayName: Plan
+  dependsOn: Validate
+  jobs:
+  - job: TerraformPlan
+    displayName: Terraform plan
+    pool:
+      vmImage: 'ubuntu-latest'
+    steps:
+    - checkout: self
+    - task: AzureCLI@2
+      displayName: 'Terraform plan'
+      inputs:
+        azureSubscription: '$(azureServiceConnection)'
+        scriptType: 'bash'
+        scriptLocation: 'inlineScript'
+        inlineScript: |
+          cd "$(System.DefaultWorkingDirectory)/$(tfWorkingDirectory)"
+          terraform init -input=false
+          terraform plan -input=false -out=tfplan
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Terraform plan'
+      inputs:
+        targetPath: '$(System.DefaultWorkingDirectory)/$(tfWorkingDirectory)/tfplan'
+        artifact: 'tfplan'
+        publishLocation: 'pipeline'
+
+- stage: Apply
+  displayName: Apply
+  dependsOn: Plan
+  condition: succeeded()
+  jobs:
+  - deployment: TerraformApply
+    displayName: Terraform apply
+    environment: 'acme-infra-apply'
+    pool:
+      vmImage: 'ubuntu-latest'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+          - task: AzureCLI@2
+            displayName: 'Terraform apply'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                cd "$(System.DefaultWorkingDirectory)/$(tfWorkingDirectory)"
+                terraform init -input=false
+                terraform apply -input=false -auto-approve tfplan
